@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Deadlock Builds</title>
+    <link rel="icon" href="icons/favicon.png">
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <header class="app-header">
+        <button id="navButton" class="icon-button" type="button" title="Settings" aria-label="Settings">&#9881;</button>
+        <div class="title-block">
+            <h1>Deadlock Builds Api Enhancer</h1>
+            <p id="status">Enabled</p>
+        </div>
+        <label class="toggle" title="Enable Extension">
+            <input id="enabled" type="checkbox">
+            <span></span>
+        </label>
+    </header>
+
+    <main id="mainView" class="view">
+        <section class="panel">
+            <div class="option-list">
+                <div class="setting-block">
+                    <span>
+                        <strong>Page View</strong>
+                        <small>Choose how API responses should be displayed.</small>
+                    </span>
+                    <div id="viewModeControl" class="segmented-control" role="radiogroup" aria-label="Page View">
+                        <button type="button" data-mode="external">Keep JSON</button>
+                        <button type="button" data-mode="json">JSON View</button>
+                        <button type="button" data-mode="ui">UI View</button>
+                    </div>
+                    <small id="viewModeHint" class="mode-hint"></small>
+                </div>
+                <label id="compactJsonRow" class="setting-row">
+                    <span>
+                        <strong>Compact JSON View</strong>
+                        <small id="compactJsonHint">Auto-collapse tags/details and hide useless fields in the JSON viewer.</small>
+                    </span>
+                    <input id="compactRawJson" type="checkbox">
+                </label>
+            </div>
+        </section>
+    </main>
+
+    <main id="settingsView" class="view hidden">
+        <section class="panel settings-panel">
+            <div class="section-title">
+                <h2>Settings</h2>
+            </div>
+            <div class="settings-stack">
+                <div class="settings-block">
+                    <div class="settings-block-title">
+                        <strong>About</strong>
+                    </div>
+                    <div class="settings-links">
+                        <a class="link-card" href="https://github.com/turbozver/DeadlockBuildsApiEnhancer" target="_blank" rel="noreferrer">
+                            <span class="link-icon github-icon" aria-hidden="true"></span>
+                            <span><strong>GitHub</strong></span>
+                        </a>
+                        <a class="link-card" href="mailto:turbozver24@gmail.com" target="_blank" rel="noreferrer">
+                            <span class="link-icon mail-icon" aria-hidden="true"></span>
+                            <span>
+                                <strong>Contact</strong>
+                                <small>turbozver24@gmail.com</small>
+                            </span>
+                        </a>
+                    </div>
+                </div>
+
+                <div class="settings-block">
+                    <div class="settings-block-title">
+                        <strong>Data</strong>
+                    </div>
+                    <div class="settings-actions">
+                        <button id="importBtn" type="button">Import</button>
+                        <button id="exportBtn" type="button">Export</button>
+                        <button id="resetBtn" class="danger" type="button">Delete All Settings</button>
+                        <input id="importFile" type="file" accept="application/json" hidden>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script src="popup.js"></script>
+</body>
+</html>

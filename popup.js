@@ -129,3 +129,10 @@ function normalizeSettings(data) {
         compactRawJson: data.compactRawJson !== false
     };
 }
+
+
+document.querySelectorAll("[data-rate-link]").forEach((link) => {
+    if (navigator.userAgent.includes("Firefox")) {
+        link.href = link.dataset.firefoxUrl;
+    }
+});

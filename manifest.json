@@ -1,7 +1,7 @@
 {
     "name": "Deadlock Builds Api Enhancer",
     "description": "Enhance Deadlock builds API pages with JSON and UI display modes, filters, timestamps, hero names, and build links.",
-    "version": "1.0",
+    "version": "1.1",
     "manifest_version": 3,
     "permissions": ["storage", "tabs"],
     "host_permissions": ["https://api.deadlock-api.com/*"],
@@ -26,5 +26,14 @@
             "css": ["content.css"],
             "run_at": "document_idle"
         }
-    ]
+    ],
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "turbo@deadlockbuildsapienhancer",
+            "strict_min_version": "109.0",
+            "data_collection_permissions": {
+                "required": ["none"]
+            }
+        }
+    }
 }

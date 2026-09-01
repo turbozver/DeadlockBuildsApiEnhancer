@@ -1,7 +1,8 @@
 const DEFAULT_SETTINGS = {
     enabled: true,
     viewMode: "json",
-    compactRawJson: true
+    compactRawJson: true,
+    useCustomViewer: (typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent))
 };
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -14,6 +15,7 @@ const viewModeHint = document.getElementById("viewModeHint");
 const compactRawJson = document.getElementById("compactRawJson");
 const status = document.getElementById("status");
 const navButton = document.getElementById("navButton");
+const useCustomViewerEl = document.getElementById("useCustomViewer");
 
 chrome.storage.local.get(DEFAULT_SETTINGS, (data) => {
     settings = normalizeSettings(data);
@@ -22,6 +24,7 @@ chrome.storage.local.get(DEFAULT_SETTINGS, (data) => {
 
 enabled.addEventListener("change", () => saveSetting("enabled", enabled.checked));
 compactRawJson.addEventListener("change", () => saveSetting("compactRawJson", compactRawJson.checked));
+useCustomViewerEl.addEventListener("change", () => saveSetting("useCustomViewer", useCustomViewerEl.checked));
 viewModeControl.addEventListener("click", (event) => {
     const button = event.target.closest("[data-mode]");
     if (!button) return;
@@ -36,6 +39,8 @@ document.getElementById("resetBtn").addEventListener("click", resetSettings);
 function render() {
     enabled.checked = settings.enabled;
     compactRawJson.checked = settings.compactRawJson;
+    useCustomViewerEl.checked = settings.useCustomViewer;
+
     viewModeControl.querySelectorAll("[data-mode]").forEach((button) => {
         button.classList.toggle("is-active", button.dataset.mode === settings.viewMode);
         button.setAttribute("aria-checked", String(button.dataset.mode === settings.viewMode));
@@ -126,7 +131,8 @@ function normalizeSettings(data) {
     return {
         enabled: data.enabled !== false,
         viewMode,
-        compactRawJson: data.compactRawJson !== false
+        compactRawJson: data.compactRawJson !== false,
+        useCustomViewer: data.useCustomViewer === true
     };
 }
 

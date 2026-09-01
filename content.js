@@ -1,3 +1,8 @@
+if (window.__DBH_LOADED) {
+    try { if (typeof boot === 'function') { boot(); } } catch (e) { /* ignore */ }
+} else {
+    window.__DBH_LOADED = true;
+
 const HEROES = [
     { id: 6, name: "Abrams", img: "https://assets-bucket.deadlock-api.com/assets-api-res/images/heroes/bull_card.webp" },
     { id: 15, name: "Bebop", img: "https://assets-bucket.deadlock-api.com/assets-api-res/images/heroes/bebop_card.webp" },
@@ -79,6 +84,7 @@ let retryTimer = null;
 let originalJsonText = "";
 let currentBuildCount = null;
 let currentRecords = [];
+const IS_EXTENSION_PAGE = /^moz-extension:|^chrome-extension:/i.test(location.protocol);
 let uiState = {
     search: "",
     heroId: "",
@@ -87,17 +93,39 @@ let uiState = {
     sort: "updated-desc"
 };
 
-chrome.storage.local.get(DEFAULT_SETTINGS, (data) => {
+// Respect a useCustomViewer setting so that in browsers where the custom viewer is disabled
+// the content script runs in-place (Chrome legacy behavior). Default to true on Firefox.
+const DEFAULT_USE_CUSTOM = (typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent));
+let useCustomViewer = DEFAULT_USE_CUSTOM;
+
+chrome.storage.local.get(Object.assign({}, DEFAULT_SETTINGS, { useCustomViewer: DEFAULT_USE_CUSTOM }), (data) => {
     settings = normalizeSettings(data);
-    if (settings.enabled) boot();
+    useCustomViewer = data.useCustomViewer === true;
+    const isExtensionPage = /^moz-extension:|^chrome-extension:/i.test(location.protocol);
+    // Boot when:
+    //  - we're on the extension viewer page, OR
+    //  - user explicitly selected 'external' mode, OR
+    //  - the custom viewer feature is disabled (useCustomViewer === false) so we should operate in-place
+    if (settings.enabled && (isExtensionPage || settings.viewMode === 'external' || useCustomViewer === false)) {
+        try {
+            boot();
+        } catch (e) {
+            console.error('content.js: boot() failed at storage.get', e);
+        }
+    }
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
 
+    // Update known settings
     Object.keys(DEFAULT_SETTINGS).forEach((key) => {
         if (key in changes) settings[key] = changes[key].newValue ?? DEFAULT_SETTINGS[key];
     });
+    // Keep useCustomViewer in sync
+    if ('useCustomViewer' in changes) {
+        useCustomViewer = changes.useCustomViewer.newValue === true;
+    }
     settings = normalizeSettings(settings);
 
     clearRetry();
@@ -105,7 +133,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
     if (settings.enabled) {
         restoreRawJsonShell();
-        boot();
+        // Boot if extension page OR external mode OR custom viewer disabled
+        const isExtensionPage = /^moz-extension:|^chrome-extension:/i.test(location.protocol);
+        if (isExtensionPage || settings.viewMode === 'external' || useCustomViewer === false) {
+            boot();
+        } else {
+            // If custom viewer is enabled and we're on a normal API page, we may not boot here
+            removePanel();
+            restoreRawJsonShell();
+        }
     } else {
         removePanel();
         restoreRawJsonShell();
@@ -119,7 +155,8 @@ function boot() {
     }
 
     if (settings.viewMode === "json") {
-        if (renderRawJsonIfNeeded()) {
+        const rawRendered = renderRawJsonIfNeeded();
+        if (rawRendered) {
             createPanel();
             return;
         }
@@ -138,8 +175,6 @@ function createPanel() {
     const panel = document.createElement("aside");
     panel.id = "builds-panel";
 
-    renderPanelBuildCount(panel);
-
     const sortLabel = document.createElement("div");
     sortLabel.className = "builds-section-label";
     sortLabel.textContent = "Sort";
@@ -157,6 +192,374 @@ function createPanel() {
     heroLabel.className = "builds-section-label";
     heroLabel.textContent = "Hero Filter";
     panel.appendChild(heroLabel);
+
+    if (IS_EXTENSION_PAGE) {
+    // Copy original link input + icon button (will be inserted above the builds-count)
+    const copyRow = document.createElement('div');
+    copyRow.className = 'builds-copy-row';
+    // Style: single compact gray bar with input and copy icon
+    copyRow.style.display = 'flex';
+    copyRow.style.alignItems = 'center';
+    copyRow.style.gap = '0';
+    // reduced padding to fit the panel (small inner spacing)
+    copyRow.style.padding = '3px';
+    // neutral gray to match the panel theme
+    copyRow.style.background = '#2b2b2b';
+    copyRow.style.borderRadius = '6px';
+    copyRow.style.overflow = 'hidden';
+    copyRow.style.marginBottom = '8px';
+
+    const copyInput = document.createElement('input');
+    copyInput.type = 'text';
+    copyInput.id = 'builds-copy-input';
+    copyInput.readOnly = false; // allow editing
+    // Show the extension viewer URL so the user can edit the fragment directly
+    const currentMode = (IS_EXTENSION_PAGE && window.__DBH_MODE) ? window.__DBH_MODE : 'json';
+    if (IS_EXTENSION_PAGE) {
+        // If already on the extension viewer page, show the original API URL (merged with current search)
+        if (window.__DBH_ORIGINAL_URL) {
+            try {
+                const base = new URL(window.__DBH_ORIGINAL_URL);
+                // Merge any search params from the viewer location (viewer.html?params#token:mode)
+                if (location.search) {
+                    try {
+                        const sp = new URLSearchParams(location.search);
+                        sp.delete('o');
+                        sp.delete('t');
+                        base.search = sp.toString() ? `?${sp.toString()}` : '';
+                    } catch (e) {
+                        base.search = location.search;
+                    }
+                }
+                copyInput.value = base.href;
+            } catch (e) {
+                copyInput.value = window.__DBH_ORIGINAL_URL;
+            }
+        } else {
+            // Fallback: show the viewer location
+            copyInput.value = location.href;
+        }
+    } else {
+        const currentOriginal = (IS_EXTENSION_PAGE && window.__DBH_ORIGINAL_URL) ? window.__DBH_ORIGINAL_URL : location.href;
+        // Place original URL's search BEFORE the hash so changing params updates the page
+        let originalSearch = '';
+        try { originalSearch = new URL(currentOriginal).search || ''; } catch (e) { originalSearch = ''; }
+        // Do not generate viewer URLs that embed the original as 'o='; show the clean viewer URL with API search params instead
+        const viewerUrl = chrome.runtime.getURL(`viewer.html${originalSearch}`);
+        copyInput.value = viewerUrl;
+    }
+    copyInput.style.flex = '1 1 auto';
+    copyInput.style.fontSize = '12px';
+    copyInput.style.padding = '6px 8px';
+    // darker border and background to blend with panel theme
+    copyInput.style.border = '1px solid #1b1b1b';
+    copyInput.style.background = '#111111';
+    copyInput.style.color = '#e6e6e6';
+    copyInput.style.textDecoration = 'none';
+    copyInput.style.cursor = 'text';
+    copyInput.style.outline = 'none';
+    // make input and button appear as a single control
+    copyInput.style.borderRadius = '4px 0 0 4px';
+    copyInput.style.borderRight = 'none';
+
+    // Prevent accidental select-all on click: if the entire input gets selected by other handlers, collapse selection
+    copyInput.addEventListener('mouseup', () => {
+        const val = copyInput.value || '';
+        setTimeout(() => {
+            if (copyInput.selectionStart === 0 && copyInput.selectionEnd === val.length) {
+                // collapse selection to the start (avoid selecting all)
+                copyInput.setSelectionRange(0, 0);
+            }
+        }, 0);
+    });
+
+    // on enter, update the viewer by refetching the provided URL or viewer fragment
+    copyInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            let inputVal = copyInput.value.trim();
+            if (!inputVal) return;
+
+            // If the input contains a viewer.html URL, extract token/encoded-from and optional appended query
+            let appendedQuery = '';
+            try {
+                const viewerPrefix = chrome.runtime.getURL('viewer.html');
+                if (inputVal.startsWith(viewerPrefix)) {
+                        const parsed = new URL(inputVal);
+                        // First, check for o/t in the search params (viewer.html?...&o=encodedOriginal or &t=token)
+                        const params = parsed.searchParams;
+                        const oParam = params.get('o');
+                        const tParam = params.get('t');
+                        if (oParam || tParam) {
+                            // Build appendedQuery from remaining params after removing o/t
+                            try {
+                                const clone = new URL(inputVal);
+                                const sp = clone.searchParams;
+                                sp.delete('o'); sp.delete('t');
+                                const remaining = sp.toString() ? `?${sp.toString()}` : '';
+                                if (oParam) {
+                                    try {
+                                        const decoded = decodeURIComponent(oParam);
+                                        inputVal = decoded + remaining;
+                                        appendedQuery = '';
+                                    } catch (e) {
+                                        inputVal = oParam + remaining;
+                                        appendedQuery = '';
+                                    }
+                                } else {
+                                    // token present
+                                    inputVal = tParam;
+                                    appendedQuery = remaining;
+                                }
+                            } catch (e) {
+                                // fallback to original behavior if parsing fails
+                            }
+                        } else {
+                            // Fallback to legacy hash-based encoded token or fragment form
+                            const hash = parsed.hash ? parsed.hash.substring(1) : '';
+                            const m = hash.match(/^([^:]+):([^?]+)(\?.*)?$/);
+                            if (m) {
+                                const encoded = m[1] || '';
+                                appendedQuery = m[3] || '';
+                                // If encoded looks like percent-encoded URL or decodes to http(s), use decoded URL; otherwise treat as token
+                                let isToken = true;
+                                try {
+                                    const decoded = decodeURIComponent(encoded);
+                                    if (/^https?:\/\//i.test(decoded)) isToken = false;
+                                    if (encoded.indexOf('%') >= 0) isToken = false;
+                                } catch (e) {
+                                    // assume token
+                                }
+
+                                if (!isToken) {
+                                    inputVal = decodeURIComponent(encoded) + (appendedQuery || '');
+                                } else {
+                                    // pass token as originalUrl and include appendedQuery separately
+                                    inputVal = encoded; // token
+                                }
+                            }
+                        }
+                }
+            } catch (e) {
+                // not a viewer URL — continue with raw input
+            }
+
+            const targetUrl = inputVal;
+            try {
+                const message = { type: 'refetch', originalUrl: targetUrl };
+                if (appendedQuery && !/^https?:\/\//i.test(targetUrl)) message.appendedQuery = appendedQuery;
+                chrome.runtime.sendMessage(message, (response) => {
+                    if (!(response && response.ok)) {
+                        console.error('Failed to refetch updated URL', response);
+
+                            // Fallback: if we had appendedQuery and are on an extension page with a known original URL,
+                            // merge appendedQuery into window.__DBH_ORIGINAL_URL and try refetching that merged URL.
+                            if (appendedQuery && IS_EXTENSION_PAGE && window.__DBH_ORIGINAL_URL) {
+                                try {
+                                    const base = new URL(window.__DBH_ORIGINAL_URL);
+                                    const q = appendedQuery.startsWith('?') ? appendedQuery.substring(1) : appendedQuery;
+                                    const params = new URLSearchParams(q);
+                                    for (const [k, v] of params.entries()) base.searchParams.set(k, v);
+                                    const merged = base.href;
+                                    chrome.runtime.sendMessage({ type: 'refetch', originalUrl: merged }, (resp2) => {
+                                        if (resp2 && resp2.ok && resp2.text) {
+                                            if (resp2.originalUrl) window.__DBH_ORIGINAL_URL = resp2.originalUrl;
+                                            // update input to canonical token form if present
+                                            if (IS_EXTENSION_PAGE) {
+                                                    copyInput.value = resp2.originalUrl || (window.__DBH_ORIGINAL_URL || merged);
+                                            } else {
+                                                    try {
+                                                        const canonicalSearch = resp2.originalUrl ? new URL(resp2.originalUrl).search || '' : '';
+                                                        copyInput.value = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                                                    } catch (e) {
+                                                        copyInput.value = chrome.runtime.getURL(`viewer.html`);
+                                                    }
+                                            }
+                                        } else {
+                                                // place merged search before hash
+                                                if (IS_EXTENSION_PAGE) {
+                                                    try {
+                                                        copyInput.value = window.__DBH_ORIGINAL_URL || merged;
+                                                    } catch (e) {
+                                                        copyInput.value = window.__DBH_ORIGINAL_URL || merged;
+                                                    }
+                                                } else {
+                                                    try {
+                                                        const canonicalSearch = new URL(window.__DBH_ORIGINAL_URL || merged).search || '';
+                                                        copyInput.value = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                                                    } catch (e) {
+                                                        copyInput.value = chrome.runtime.getURL(`viewer.html${canonicalSearch ? canonicalSearch : ''}`);
+                                                    }
+                                            }
+                                            {
+                                            const effectiveMode = (IS_EXTENSION_PAGE && window.__DBH_MODE) ? window.__DBH_MODE : settings.viewMode || 'json';
+                                            applyFetchedJson(resp2.text, effectiveMode);
+                                        }
+                                            return;
+                                        }
+                                        console.error('Fallback refetch also failed', resp2);
+                                    });
+                                    return;
+                                } catch (e) {
+                                    console.error('Fallback merge error', e);
+                                }
+                            }
+
+                            return;
+                        }
+                        if (response.originalUrl) window.__DBH_ORIGINAL_URL = response.originalUrl;
+                        // update the input value to a canonical viewer URL
+                        if (response.token) {
+                            try {
+                                const canonicalSearch = response.originalUrl ? new URL(response.originalUrl).search || '' : '';
+                                // Prefer showing API URL when inside extension viewer
+                                if (IS_EXTENSION_PAGE) {
+                                    copyInput.value = response.originalUrl || window.__DBH_ORIGINAL_URL || targetUrl;
+                                } else {
+                                    try {
+                                        // Do not create token-based viewer URLs; show clean viewer URL
+                                        copyInput.value = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                                    } catch (e) {
+                                        // fallback to showing clean viewer URL
+                                        try {
+                                            const canonicalSearch = new URL(window.__DBH_ORIGINAL_URL || targetUrl).search || '';
+                                            copyInput.value = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                                        } catch (e2) {
+                                            copyInput.value = chrome.runtime.getURL(`viewer.html`);
+                                        }
+                                    }
+                                }
+                            } catch (e) {
+                                // If building canonical URL fails, fall back to clean viewer URL
+                                try {
+                                    const canonicalSearch2 = new URL(window.__DBH_ORIGINAL_URL || targetUrl).search || '';
+                                    const newViewerUrl = chrome.runtime.getURL(`viewer.html${canonicalSearch2}`);
+                                    copyInput.value = newViewerUrl;
+                                } catch (e2) {
+                                    const newViewerUrl = chrome.runtime.getURL(`viewer.html`);
+                                    copyInput.value = newViewerUrl;
+                                }
+                            }
+                        } else {
+                            try {
+                                const canonicalSearch = new URL(window.__DBH_ORIGINAL_URL || targetUrl).search || '';
+                                const newViewerUrl = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                                copyInput.value = newViewerUrl;
+                            } catch (e) {
+                                const newViewerUrl = chrome.runtime.getURL(`viewer.html`);
+                                copyInput.value = newViewerUrl;
+                            }
+                        }
+                        // apply fetched text in-place if present
+                        if (response.text) {
+                            const effectiveMode = (IS_EXTENSION_PAGE && window.__DBH_MODE) ? window.__DBH_MODE : settings.viewMode || 'json';
+                            applyFetchedJson(response.text, effectiveMode);
+                        }
+
+                        // Update viewer URL so future reloads preserve the API search params (do not include viewer-only tokens)
+                        try {
+                            if (IS_EXTENSION_PAGE) {
+                                let canonicalSearch = '';
+                                if (response.originalUrl) {
+                                    try { canonicalSearch = new URL(response.originalUrl).search || ''; } catch (e) { canonicalSearch = ''; }
+                                } else if (window.__DBH_ORIGINAL_URL) {
+                                    try { canonicalSearch = new URL(window.__DBH_ORIGINAL_URL).search || ''; } catch (e) { /* ignore */ }
+                                } else {
+                                    canonicalSearch = location.search || '';
+                                }
+                                // Ensure 'o' and 't' are not present in the address bar
+                                try {
+                                    const sp = new URLSearchParams(canonicalSearch);
+                                    sp.delete('o'); sp.delete('t');
+                                    canonicalSearch = sp.toString() ? `?${sp.toString()}` : '';
+                                } catch (e) { /* ignore */ }
+
+                                history.replaceState(null, '', chrome.runtime.getURL(`viewer.html${canonicalSearch}`));
+                                // keep token state in memory but do not expose it in the URL
+                                window.__DBH_TOKEN = null;
+                            }
+                        } catch (e) {
+                            console.error('Failed to update viewer URL fragment', e);
+                        }
+
+                        // Ensure the builds-copy-input shows the API original URL (merged with current search) when on the extension page
+                        try {
+                            if (IS_EXTENSION_PAGE && window.__DBH_ORIGINAL_URL) {
+                                const base = new URL(window.__DBH_ORIGINAL_URL);
+                                if (location.search) {
+                                    try {
+                                        const sp = new URLSearchParams(location.search);
+                                        sp.delete('o');
+                                        sp.delete('t');
+                                        base.search = sp.toString() ? `?${sp.toString()}` : '';
+                                    } catch (e) {
+                                        base.search = location.search;
+                                    }
+                                }
+                                const el = document.getElementById('builds-copy-input');
+                                if (el) el.value = base.href;
+                            }
+                        } catch (e) {
+                            // ignore
+                        }
+                });
+            } catch (e) { console.error(e); }
+        }
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.id = 'builds-copy-btn';
+    copyBtn.title = 'Copy link';
+    copyBtn.style.width = '36px';
+    copyBtn.style.height = '28px';
+    copyBtn.style.display = 'inline-flex';
+    copyBtn.style.alignItems = 'center';
+    copyBtn.style.justifyContent = 'center';
+    // visually simple button - no visible border
+    copyBtn.style.border = 'none';
+    // slightly different background from the input/container so the icon stands out subtly
+    copyBtn.style.background = '#1e1e1e';
+    copyBtn.style.cursor = 'pointer';
+    copyBtn.style.borderRadius = '0 4px 4px 0';
+
+    // SVG copy icon (stroke color tuned for dark background)
+    copyBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1z" fill="none" stroke="#cfcfcf" stroke-width="1.2"/><rect x="8" y="5" width="12" height="14" rx="1" stroke="#cfcfcf" fill="none" stroke-width="1.2"/></svg>';
+
+    copyBtn.addEventListener('click', () => {
+        const link = copyInput.value || (IS_EXTENSION_PAGE && window.__DBH_ORIGINAL_URL) || location.href;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).catch(() => fallbackCopy(link));
+        } else {
+            fallbackCopy(link);
+        }
+    });
+
+    copyRow.appendChild(copyInput);
+    copyRow.appendChild(copyBtn);
+
+    // Insert copyRow at the top; renderPanelBuildCount will be called after this to ensure count stays below
+    panel.insertBefore(copyRow, panel.firstChild);
+
+    function fallbackCopy(text) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+        } catch (e) {
+            console.error('copy failed', e);
+        }
+    }
+
+    }
+
+    // Render the build count (always) — if copyRow exists it will place the count below it.
+    renderPanelBuildCount(panel);
 
     const list = document.createElement("div");
     list.id = "builds-heroes";
@@ -220,6 +623,40 @@ function renderBuildUiFromPage() {
     currentBuildCount = currentRecords.length;
     syncUiSortFromUrl();
     renderUiApp(currentRecords);
+    return true;
+}
+
+// Force-apply newly fetched JSON into the viewer without navigating.
+function applyFetchedJson(newText, mode) {
+    if (!newText) return false;
+    const parsed = parseJson(newText);
+    if (!parsed.ok) return false;
+
+    originalJsonText = newText;
+    if (mode === 'ui') {
+        currentRecords = normalizeBuildRecords(parsed.value);
+        currentBuildCount = currentRecords.length;
+        syncUiSortFromUrl();
+        renderUiApp(currentRecords);
+        return true;
+    }
+
+    // json mode
+    currentBuildCount = getBuildCount(parsed.value);
+    const panel = document.getElementById("builds-panel");
+    if (panel) renderPanelBuildCount(panel);
+    document.body.replaceChildren();
+
+    const wrapper = document.createElement("main");
+    wrapper.id = "deadlock-builds-raw";
+    wrapper.innerHTML = buildJsonViewerHtml(parsed.value);
+    wrapper.addEventListener("click", handleJsonToggleClick);
+    document.body.appendChild(wrapper);
+    if (panel) document.body.appendChild(panel);
+    document.documentElement.classList.remove("dbui-page");
+    document.documentElement.classList.add("deadlock-builds-raw-page");
+    annotateExistingDom();
+    watchDom();
     return true;
 }
 
@@ -1033,6 +1470,124 @@ function createButton(text, onClick) {
 }
 
 function setParam(name, value) {
+    // If running inside the extension viewer page, modify the original API URL and ask the background to refetch
+    try {
+        if (IS_EXTENSION_PAGE && window.__DBH_ORIGINAL_URL) {
+            const original = new URL(window.__DBH_ORIGINAL_URL);
+            if (value === null || value === undefined || value === "") {
+                original.searchParams.delete(name);
+            } else {
+                original.searchParams.set(name, value);
+            }
+            // Ask background to fetch the updated URL and return a new token
+            if (IS_EXTENSION_PAGE) {
+                // include tabId so background stores mapping under tab key (no token needed in URL)
+                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                    const tab = tabs && tabs[0];
+                    const tabId = tab && typeof tab.id === 'number' ? tab.id : null;
+                    const msg = { type: 'refetch', originalUrl: original.href };
+                    if (tabId !== null) msg.tabId = tabId;
+                    chrome.runtime.sendMessage(msg, (response) => {
+                if (!(response && response.ok)) {
+                    console.error('Failed to refetch updated URL', response);
+                    return;
+                }
+
+                // Update the stored original URL for future param combos
+                if (response.originalUrl) {
+                    window.__DBH_ORIGINAL_URL = response.originalUrl;
+                } else {
+                    window.__DBH_ORIGINAL_URL = original.href;
+                }
+
+                // If a copy input exists, update its value
+                const copyInputEl = document.getElementById('builds-copy-input');
+                if (copyInputEl) {
+                    // Prefer showing API URL in the input when on the extension page
+                    if (IS_EXTENSION_PAGE) {
+                        copyInputEl.value = response.originalUrl || window.__DBH_ORIGINAL_URL || original.href;
+                    } else {
+                        // For non-extension pages, present a clean viewer URL with API search params (do not generate token/o links)
+                        try {
+                            const canonicalSearch = (response.originalUrl || original.href) ? new URL(response.originalUrl || original.href).search || '' : '';
+                            copyInputEl.value = chrome.runtime.getURL(`viewer.html${canonicalSearch}`);
+                        } catch (e) {
+                            copyInputEl.value = chrome.runtime.getURL('viewer.html');
+                        }
+                    }
+                }
+
+                // If the background returned the new text payload, update the current viewer in-place
+                const newText = response.text;
+                if (typeof newText === 'string' && newText) {
+                    // Update the <pre> if present and re-render in-place
+                    const pre = document.querySelector('pre#deadlock-viewer-raw-pre') || document.querySelector('pre');
+                    if (pre) pre.textContent = newText;
+                    // Update internal originalJsonText so render functions use the new source
+                    try { originalJsonText = newText; } catch (e) {}
+
+                    // Try to apply fetched JSON in-place
+                    try {
+                        {
+                        const effectiveMode = (IS_EXTENSION_PAGE && window.__DBH_MODE) ? window.__DBH_MODE : settings.viewMode || 'json';
+                        applyFetchedJson(newText, effectiveMode);
+                    }
+                    } catch (e) {
+                        console.error('applyFetchedJson error', e);
+                    }
+
+                    // Update the window token to the new one (optional)
+                    if (response.token) {
+                        window.__DBH_TOKEN = null;
+                        // Update viewer URL so reload preserves being on the viewer page and keeps API params
+                        try {
+                            if (IS_EXTENSION_PAGE) {
+                                try {
+                                    const canonicalSearch = response.originalUrl ? new URL(response.originalUrl).search || '' : (window.__DBH_ORIGINAL_URL ? new URL(window.__DBH_ORIGINAL_URL).search || '' : (location.search || ''));
+                                    history.replaceState(null, '', chrome.runtime.getURL(`viewer.html${canonicalSearch}`));
+                                } catch (e) {
+                                    history.replaceState(null, '', chrome.runtime.getURL('viewer.html'));
+                                }
+                            }
+                        } catch (e) {
+                            /* ignore */
+                        }
+                    } else if (response.originalUrl) {
+                        try {
+                            if (IS_EXTENSION_PAGE) {
+                                try {
+                                    const canonicalSearch = response.originalUrl ? new URL(response.originalUrl).search || '' : (window.__DBH_ORIGINAL_URL ? new URL(window.__DBH_ORIGINAL_URL).search || '' : (location.search || ''));
+                                    history.replaceState(null, '', chrome.runtime.getURL(`viewer.html${canonicalSearch}`));
+                                } catch (e) {
+                                    history.replaceState(null, '', chrome.runtime.getURL('viewer.html'));
+                                }
+                            }
+                        } catch (e) { /* ignore */ }
+                    }
+                    return;
+                }
+
+                // Fallback: if no text returned but token present, navigate to the token-based viewer URL
+                if (response.token) {
+                    const token = response.token;
+                    try {
+                        // Navigate to the bare viewer; background stored the mapping for this tab when tabId was provided
+                        const newUrl = chrome.runtime.getURL('viewer.html');
+                        location.replace(newUrl);
+                    } catch (e) {
+                        const newUrl = chrome.runtime.getURL('viewer.html');
+                        location.replace(newUrl);
+                    }
+                }
+            });
+        });
+        return;
+    }}
+    } catch (e) {
+        console.error('setParam extension flow error', e);
+    }
+
+    // Default behavior for normal pages
     const url = new URL(location.href);
     if (value === null || value === undefined || value === "") {
         url.searchParams.delete(name);
@@ -1049,7 +1604,13 @@ function renderPanelBuildCount(panel) {
     const count = document.createElement("div");
     count.className = "builds-count";
     count.textContent = `${currentBuildCount} build${currentBuildCount === 1 ? "" : "s"}`;
-    panel.prepend(count);
+
+    const copyRow = panel.querySelector('.builds-copy-row');
+    if (copyRow && copyRow.parentNode === panel) {
+        copyRow.insertAdjacentElement('afterend', count);
+    } else {
+        panel.prepend(count);
+    }
 }
 
 function getBuildCount(data) {
@@ -1159,3 +1720,5 @@ function escapeHtml(value) {
 function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+} // end __DBH_LOADED guard
